@@ -51,3 +51,9 @@ Every service is a `ThreadService` with `start()` / `stop()`. `main.py` starts t
 | R23 telemetry on bus | `gcs/mavlink/service.py` (`MavlinkTelemetry`: depth/alt, armed, mode) |
 | R24 MAVLink failsafe | `gcs/mavlink/service.py` (`FailsafeAlert` + neutral motion on timeout/loss) |
 | R33-R34 admin server, client & whitelist | `gcs/admin/server.py`, `gcs/admin/client.py`, `tests/test_phase2.py` |
+
+## Phase 3: Payloads and Camera Streaming
+
+- **MNFLTY Payloads (R25-R27):** `gcs/mnflty/` (`protocol.py`, `bridge.py`, `client.py`), wired in `gcs/phase3_wiring.py` and `gcs/main.py`, with Arduino firmware in `firmware/mnflty_payloads/mnflty_payloads.ino`.
+- **Camera Streaming (R29-R32):** `gcs/video/` (`messages.py`, `receiver.py`, `streamer.py`).
+- **Design Notes & Tests:** See `docs/phase3_design_notes.md`, `tests/test_mnflty.py`, and `tests/test_video.py`.
