@@ -5,6 +5,7 @@ import logging
 import sys
 import time
 
+from gcs.admin import AdminService
 from gcs.config.manager import ConfigManager, ConfigWatcher
 from gcs.core.events import EventBus
 from gcs.core.interfaces import MessageBus
@@ -14,6 +15,7 @@ from gcs.input.gamepad import GamepadDevice
 from gcs.input.keyboard import KeyboardDevice
 from gcs.input.mapper import InputMapper
 from gcs.input.sampler import InputSampler
+from gcs.mavlink import MavlinkService
 
 log = logging.getLogger("gcs")
 
@@ -23,14 +25,49 @@ def attach_console(bus: MessageBus) -> None:
     bus.subscribe(Topics.DEVICE_CONNECTED, lambda e: print(f"[+] Controller connected: {e.name}"))
     bus.subscribe(Topics.DEVICE_DISCONNECTED, lambda _: print("[!] Controller DISCONNECTED"))
     bus.subscribe(Topics.INPUT_BUTTON, lambda e: print(f"[button] {e.name}"))
-    last = {"t": 0.0}
+    bus.subscribe(
+        Topics.MAVLINK_LINK_STATE,
+        lambda e: print(
+            f"[mavlink] {'CONNECTED' if e.connected else 'DISCONNECTED'}"
+            f"{f' ({e.reason})' if e.reason else ''}"
+        ),
+    )
+    bus.subscribe(
+        Topics.MAVLINK_COMMAND_ACK,
+        lambda e: print(
+            f"[mavlink ack] cmd={e.command} confirmed={e.confirmed} ({e.detail})"
+        ),
+    )
+    bus.subscribe(
+        Topics.MAVLINK_FAILSAFE,
+        lambda e: print(
+            f"[FAILSAFE {'ACTIVE' if e.active else 'CLEARED'}] reason={e.reason} "
+            f"neutral_sent={e.neutral_sent}"
+        ),
+    )
+    bus.subscribe(
+        Topics.ADMIN_COMMAND_RESULT,
+        lambda e: print(f"[admin] cmd={e.command} ok={e.ok} msg={e.message}"),
+    )
+
+    last_frame = {"t": 0.0}
+    last_telem = {"t": 0.0}
 
     def show_frame(frame) -> None:  # throttled to 2 Hz
-        if time.time() - last["t"] > 0.5 and any(frame.commands.values()):
-            last["t"] = time.time()
+        if time.monotonic() - last_frame["t"] > 0.5 and any(frame.commands.values()):
+            last_frame["t"] = time.monotonic()
             print({k: round(v, 2) for k, v in frame.commands.items()})
 
+    def show_telemetry(telem) -> None:  # throttled to 1 Hz
+        if time.monotonic() - last_telem["t"] > 1.0:
+            last_telem["t"] = time.monotonic()
+            print(
+                f"[telem] armed={telem.armed} mode={telem.mode} "
+                f"alt={telem.altitude_m}m depth={telem.depth_m}m"
+            )
+
     bus.subscribe(Topics.INPUT_FRAME, show_frame)
+    bus.subscribe(Topics.MAVLINK_TELEMETRY, show_telemetry)
 
 
 def main() -> None:
@@ -43,11 +80,20 @@ def main() -> None:
     devices = [GamepadDevice(bus), KeyboardDevice()]
     interval = config.section("input").get("config_poll_seconds", 1.0)
 
+    mav_service = MavlinkService(bus, config.section("mavlink"))
+    admin_service = AdminService(bus, config.section("admin"))
+
     watcher = ConfigWatcher(config, bus, interval)
-    services = [bus, watcher, InputSampler(bus, devices, mapper, config)]
+    services = [
+        bus,
+        watcher,
+        InputSampler(bus, devices, mapper, config),
+        mav_service,
+        admin_service,
+    ]
     for service in services:
         service.start()
-    log.info("GCS Phase 1 running. Ctrl+C to quit.")
+    log.info("GCS Phase 2 running. Ctrl+C to quit.")
     try:
         while True:
             time.sleep(0.5)
