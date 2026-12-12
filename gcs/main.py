@@ -1,4 +1,5 @@
 """Builds every module and connects them through the event bus."""
+
 from __future__ import annotations
 
 import logging
@@ -16,6 +17,9 @@ from gcs.input.keyboard import KeyboardDevice
 from gcs.input.mapper import InputMapper
 from gcs.input.sampler import InputSampler
 from gcs.mavlink import MavlinkService
+from gcs.mnflty.messages import TOPIC_MNFLTY_REPLY, TOPIC_MNFLTY_STATE
+from gcs.phase3_wiring import Phase3Config, build_phase3_services
+from gcs.video.messages import TOPIC_VIDEO_STATUS
 
 log = logging.getLogger("gcs")
 
@@ -34,9 +38,7 @@ def attach_console(bus: MessageBus) -> None:
     )
     bus.subscribe(
         Topics.MAVLINK_COMMAND_ACK,
-        lambda e: print(
-            f"[mavlink ack] cmd={e.command} confirmed={e.confirmed} ({e.detail})"
-        ),
+        lambda e: print(f"[mavlink ack] cmd={e.command} confirmed={e.confirmed} ({e.detail})"),
     )
     bus.subscribe(
         Topics.MAVLINK_FAILSAFE,
@@ -48,6 +50,18 @@ def attach_console(bus: MessageBus) -> None:
     bus.subscribe(
         Topics.ADMIN_COMMAND_RESULT,
         lambda e: print(f"[admin] cmd={e.command} ok={e.ok} msg={e.message}"),
+    )
+    bus.subscribe(
+        TOPIC_MNFLTY_STATE,
+        lambda e: print(f"[mnflty] state={getattr(e, 'state', e)}"),
+    )
+    bus.subscribe(
+        TOPIC_MNFLTY_REPLY,
+        lambda e: print(f"[mnflty reply] {e}"),
+    )
+    bus.subscribe(
+        TOPIC_VIDEO_STATUS,
+        lambda e: print(f"[cam {e.cam_id}] {e.state.value} fps={e.fps:.1f} latency={e.latency_ms}"),
     )
 
     last_frame = {"t": 0.0}
@@ -82,6 +96,11 @@ def main() -> None:
 
     mav_service = MavlinkService(bus, config.section("mavlink"))
     admin_service = AdminService(bus, config.section("admin"))
+    phase3_cfg = Phase3Config.from_sections(
+        config.section("mnflty"),
+        config.section("video"),
+    )
+    phase3 = build_phase3_services(bus, phase3_cfg)
 
     watcher = ConfigWatcher(config, bus, interval)
     services = [
@@ -90,10 +109,11 @@ def main() -> None:
         InputSampler(bus, devices, mapper, config),
         mav_service,
         admin_service,
+        *phase3.as_services(),
     ]
     for service in services:
         service.start()
-    log.info("GCS Phase 2 running. Ctrl+C to quit.")
+    log.info("GCS Phase 3 running. Ctrl+C to quit.")
     try:
         while True:
             time.sleep(0.5)

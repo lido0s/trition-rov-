@@ -1,39 +1,62 @@
 {
-  "logging": {"level": "INFO", "file": "logs/gcs.log", "max_bytes": 1000000, "backup_count": 3},
-  "input": {"sample_rate_hz": 50, "config_poll_seconds": 1.0},
-  "mavlink": {
-    "connection": "udpin:0.0.0.0:14550",
-    "source_system": 255,
-    "source_component": 190,
-    "heartbeat_timeout_s": 2.5,
-    "motion_rate_hz": 20.0,
-    "input_timeout_s": 0.5,
-    "default_mode": "MANUAL"
-  },
-  "admin": {
-    "host": "127.0.0.1",
-    "port": 14660,
-    "timeout_s": 2.0,
-    "service_whitelist": ["bridge", "camera_streamer"]
-  },
-  "default_profile": "default",
-  "profiles": {
-    "default": {
-      "controller_name": null,
-      "axes": {
-        "0": {"command": "sway", "deadzone": 0.10, "invert": false},
-        "1": {"command": "surge", "deadzone": 0.10, "invert": true},
-        "2": {"command": "yaw", "deadzone": 0.10, "invert": false},
-        "3": {"command": "heave", "deadzone": 0.10, "invert": true}
-      },
-      "buttons": {"0": "lights_toggle", "1": "gripper_toggle"},
-      "hats": {"0": {"up": "camera_up", "down": "camera_down"}},
-      "keys": {
-        "w": ["surge", 1.0], "s": ["surge", -1.0],
-        "d": ["sway", 1.0], "a": ["sway", -1.0],
-        "e": ["heave", 1.0], "q": ["heave", -1.0],
-        "left": ["yaw", -1.0], "right": ["yaw", 1.0]
-      }
-    }
-  }
+    "logging": {"level": "INFO", "file": "logs/gcs.log", "max_bytes": 1000000, "backup_count": 3},
+    "input": {"sample_rate_hz": 50, "config_poll_seconds": 1.0},
+    "mavlink": {
+        "connection": "udpin:0.0.0.0:14550",
+        "source_system": 255,
+        "source_component": 190,
+        "heartbeat_timeout_s": 2.5,
+        "motion_rate_hz": 20.0,
+        "input_timeout_s": 0.5,
+        "default_mode": "MANUAL",
+    },
+    "admin": {
+        "host": "127.0.0.1",
+        "port": 14660,
+        "timeout_s": 2.0,
+        "service_whitelist": ["bridge", "camera_streamer"],
+    },
+    "default_profile": "default",
+    "profiles": {
+        "default": {
+            "controller_name": null,
+            "axes": {
+                "0": {"command": "sway", "deadzone": 0.1, "invert": false},
+                "1": {"command": "surge", "deadzone": 0.1, "invert": true},
+                "2": {"command": "yaw", "deadzone": 0.1, "invert": false},
+                "3": {"command": "heave", "deadzone": 0.1, "invert": true},
+            },
+            "buttons": {"0": "lights_toggle", "1": "gripper_toggle"},
+            "hats": {"0": {"up": "camera_up", "down": "camera_down"}},
+            "keys": {
+                "w": ["surge", 1.0],
+                "s": ["surge", -1.0],
+                "d": ["sway", 1.0],
+                "a": ["sway", -1.0],
+                "e": ["heave", 1.0],
+                "q": ["heave", -1.0],
+                "left": ["yaw", -1.0],
+                "right": ["yaw", 1.0],
+            },
+        }
+    },
+    "mnflty": {
+        "host": "127.0.0.1",
+        "port": 7331,
+        "connect_timeout": 1.0,
+        "io_timeout": 0.25,
+        "reply_timeout": 1.5,
+        "heartbeat_interval": 1.0,
+        "reconnect_initial_delay": 0.25,
+        "reconnect_max_delay": 5.0,
+        "max_consecutive_failures": 3,
+    },
+    "video": {
+        "bind_host": "0.0.0.0",
+        "bind_port": 7441,
+        "offline_timeout": 1.5,
+        "max_queued_per_cam": 1,
+        "status_interval": 0.5,
+        "streamer": {"enabled": false, "host": "127.0.0.1", "port": 7441, "cameras": []},
+    },
 }
