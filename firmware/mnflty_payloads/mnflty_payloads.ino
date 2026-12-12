@@ -21,6 +21,7 @@
 
 static const long SERIAL_BAUD = 115200;
 static const size_t LINE_BUF_SIZE = 128;
+static const unsigned long HEARTBEAT_TIMEOUT_MS = 3000UL;
 
 // Adjust pins to match your bottomside hardware wiring
 static const uint8_t PIN_GRIP1_OPEN  = 4;
@@ -64,6 +65,8 @@ struct PayloadState {
 static PayloadState states[5];
 static char lineBuf[LINE_BUF_SIZE];
 static size_t lineLen = 0;
+static unsigned long lastHeartbeatMs = 0;
+static bool failsafeTriggered = false;
 
 static void applyHardware(int payloadId) {
   PayloadState &st = states[payloadId];
@@ -176,6 +179,9 @@ static void handleLine(char *line) {
     return;
   }
 
+  lastHeartbeatMs = millis();
+  failsafeTriggered = false;
+
   PayloadState &st = states[payloadId];
 
   switch (actionId) {
@@ -228,6 +234,7 @@ void setup() {
   pinMode(PIN_PUMP2_DIR, OUTPUT);
 
   stopAllPayloads();
+  lastHeartbeatMs = millis();
 
   Serial.begin(SERIAL_BAUD);
   while (!Serial && millis() < 2000) {
@@ -250,5 +257,11 @@ void loop() {
         sendErr(0, ERR_MALFORMED_FRAME, "line exceeded buffer");
       }
     }
+  }
+
+  unsigned long nowMs = millis();
+  if (!failsafeTriggered && (unsigned long)(nowMs - lastHeartbeatMs) > HEARTBEAT_TIMEOUT_MS) {
+    stopAllPayloads();
+    failsafeTriggered = true;
   }
 }
