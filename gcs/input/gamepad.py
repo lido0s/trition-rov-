@@ -52,13 +52,14 @@ class GamepadDevice(InputDevice):
             return None
 
     def _attach(self, index: int) -> None:
-        if self._js is not None:
-            return
         try:
-            self._js = pygame.joystick.Joystick(index)
+            js = pygame.joystick.Joystick(index)
         except pygame.error:
             log.exception("Could not open controller %s", index)
             return
+        if self._js is not None and self._js.get_instance_id() == js.get_instance_id():
+            return
+        self._js = js
         name = self._js.get_name()
         log.info("Controller connected: %s", name)
         self._bus.publish(Topics.DEVICE_CONNECTED, DeviceConnected(name))

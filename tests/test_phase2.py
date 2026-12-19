@@ -151,11 +151,14 @@ def test_mavlink_heartbeat_telemetry_motion_arm_mode_and_failsafe() -> None:
         _, x, y, z, r, _ = fake_conn.mav.manual_calls[-1]
         assert (x, y, z, r) == (500, -250, 500, 1000)
 
-        # Arm & mode requests
+       # Arm & mode requests
         bus.publish(Topics.VEHICLE_ARM_REQUEST, ArmRequest(arm=True))
         bus.publish(Topics.VEHICLE_MODE_REQUEST, ModeRequest(mode="STABILIZE"))
         assert _wait_for(lambda: len(fake_conn.mav.cmd_long_calls) == 1)
-        assert _wait_for(lambda: 0 in fake_conn.modes_set)
+        assert _wait_for(
+        lambda: any(call[-1] == 0 for call in fake_conn.mav.set_mode_calls)
+        or 0 in fake_conn.modes_set
+)
 
         assert _wait_for(lambda: len(link_events) >= 1 and link_events[-1].connected is True)
         assert _wait_for(lambda: len(telem_events) >= 1 and telem_events[-1].depth_m == 2.5)

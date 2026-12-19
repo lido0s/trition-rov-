@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
 from typing import Any, Callable, Optional
 
@@ -68,6 +69,7 @@ class MavlinkService(ThreadService):
             k.upper(): int(v) for k, v in (self._cfg.get("modes") or DEFAULT_MODES).items()
         }
 
+        self._state_lock = threading.Lock()
         self._conn: Any = None
         self._last_heartbeat_t: Optional[float] = None
         self._last_input_t: Optional[float] = None
@@ -96,30 +98,36 @@ class MavlinkService(ThreadService):
 
     @property
     def connected(self) -> bool:
-        return self._link_connected
+        with self._state_lock:
+            return self._link_connected
 
     @property
     def failsafe_active(self) -> bool:
-        return self._failsafe_active
+        with self._state_lock:
+            return self._failsafe_active
 
     @property
     def armed(self) -> bool:
-        return self._armed
+        with self._state_lock:
+            return self._armed
 
     @property
     def mode(self) -> str:
-        return self._mode
+        with self._state_lock:
+            return self._mode
 
     def _on_input_frame(self, frame: Any) -> None:
         now = time.monotonic()
-        self._last_input_t = now
         cmds = getattr(frame, "commands", {}) or {}
-        self._latest_motion = {
+        motion = {
             "surge": clamp_unit(float(cmds.get("surge", 0.0))),
             "sway": clamp_unit(float(cmds.get("sway", 0.0))),
             "heave": clamp_unit(float(cmds.get("heave", 0.0))),
             "yaw": clamp_unit(float(cmds.get("yaw", 0.0))),
         }
+        with self._state_lock:
+            self._last_input_t = now
+            self._latest_motion = motion
 
     def _on_device_disconnected(self, _: Any) -> None:
         self._zero_motion()
@@ -135,7 +143,8 @@ class MavlinkService(ThreadService):
             self.set_mode(mode)
 
     def _zero_motion(self) -> None:
-        self._latest_motion = {"surge": 0.0, "sway": 0.0, "heave": 0.0, "yaw": 0.0}
+        with self._state_lock:
+            self._latest_motion = {"surge": 0.0, "sway": 0.0, "heave": 0.0, "yaw": 0.0}
 
     def _ensure_connection(self) -> None:
         if self._conn is not None:
@@ -173,13 +182,14 @@ class MavlinkService(ThreadService):
             log.warning("Unknown flight mode requested: %s", mode_name)
             return
         target_sys = getattr(self._conn, "target_system", 1) or 1
-        self._conn.set_mode(custom_mode)
-        if hasattr(self._conn.mav, "set_mode_send"):
+        if hasattr(self._conn, "mav") and hasattr(self._conn.mav, "set_mode_send"):
             self._conn.mav.set_mode_send(
                 target_sys,
                 mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
                 custom_mode,
             )
+        else:
+            self._conn.set_mode(custom_mode)
 
     def send_manual_control(self, surge: float, sway: float, heave: float, yaw: float) -> None:
         if self._conn is None or not hasattr(self._conn, "mav"):
@@ -202,23 +212,26 @@ class MavlinkService(ThreadService):
     def _handle_message(self, msg: Any, now: float) -> None:
         msg_type = msg.get_type()
         if msg_type == "HEARTBEAT":
-            # Ignore GCS own heartbeats if system_id matches source_system
             src_sys = getattr(msg, "get_srcSystem", lambda: 0)()
             src_comp = getattr(msg, "get_srcComponent", lambda: 0)()
             if src_sys == self._source_system and src_comp == self._source_component:
                 return
-            self._last_heartbeat_t = now
             base_mode = int(getattr(msg, "base_mode", 0))
             custom_mode = int(getattr(msg, "custom_mode", 0))
             armed = bool(base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
             mode_name = self._mode_name_from_custom(custom_mode)
-            armed_changed = armed != self._armed
-            mode_changed = mode_name != self._mode
-            self._armed = armed
-            self._mode = mode_name
 
-            if not self._link_connected:
-                self._link_connected = True
+            with self._state_lock:
+                self._last_heartbeat_t = now
+                armed_changed = armed != self._armed
+                mode_changed = mode_name != self._mode
+                self._armed = armed
+                self._mode = mode_name
+                was_connected = self._link_connected
+                if not was_connected:
+                    self._link_connected = True
+
+            if not was_connected:
                 self._bus.publish(
                     Topics.MAVLINK_LINK_STATE,
                     MavlinkLinkState(
@@ -261,40 +274,45 @@ class MavlinkService(ThreadService):
         elif msg_type == "GLOBAL_POSITION_INT":
             alt_mm = getattr(msg, "relative_alt", None)
             if alt_mm is not None:
-                self._altitude_m = float(alt_mm) / 1000.0
-                if self._altitude_m < 0.0:
-                    self._depth_m = abs(self._altitude_m)
+                alt_m = float(alt_mm) / 1000.0
+                with self._state_lock:
+                    self._altitude_m = alt_m
+                    if alt_m < 0.0:
+                        self._depth_m = abs(alt_m)
             self._publish_telemetry(now)
 
         elif msg_type == "VFR_HUD":
             alt = getattr(msg, "alt", None)
             if alt is not None:
-                self._altitude_m = float(alt)
-                if self._altitude_m < 0.0:
-                    self._depth_m = abs(self._altitude_m)
+                alt_m = float(alt)
+                with self._state_lock:
+                    self._altitude_m = alt_m
+                    if alt_m < 0.0:
+                        self._depth_m = abs(alt_m)
             self._publish_telemetry(now)
 
         elif msg_type == "SCALED_PRESSURE":
             press_abs = getattr(msg, "press_abs", None)
             if press_abs is not None:
-                # Approximate depth below 1013.25 hPa surface pressure in freshwater
                 delta_hpa = max(0.0, float(press_abs) - 1013.25)
-                self._depth_m = round(delta_hpa / 0.0980665, 3)
+                depth_m = round(delta_hpa / 0.0980665, 3)
+                with self._state_lock:
+                    self._depth_m = depth_m
             self._publish_telemetry(now)
 
         elif msg_type == "SYS_STATUS":
             volt_mv = getattr(msg, "voltage_battery", None)
-            if volt_mv is not None and int(volt_mv) >= 0:
-                self._battery_v = round(float(volt_mv) / 1000.0, 2)
             rem = getattr(msg, "battery_remaining", None)
-            if rem is not None and int(rem) >= 0:
-                self._battery_pct = int(rem)
+            with self._state_lock:
+                if volt_mv is not None and int(volt_mv) >= 0:
+                    self._battery_v = round(float(volt_mv) / 1000.0, 2)
+                if rem is not None and int(rem) >= 0:
+                    self._battery_pct = int(rem)
             self._publish_telemetry(now)
 
     def _publish_telemetry(self, now: float) -> None:
-        self._bus.publish(
-            Topics.MAVLINK_TELEMETRY,
-            MavlinkTelemetry(
+        with self._state_lock:
+            telem = MavlinkTelemetry(
                 timestamp=now,
                 armed=self._armed,
                 mode=self._mode,
@@ -302,36 +320,34 @@ class MavlinkService(ThreadService):
                 depth_m=self._depth_m,
                 battery_voltage_v=self._battery_v,
                 battery_remaining_pct=self._battery_pct,
-            ),
-        )
+            )
+        self._bus.publish(Topics.MAVLINK_TELEMETRY, telem)
 
     def _evaluate_failsafe(self, now: float) -> tuple[bool, str]:
         reasons: list[str] = []
-        hb_expired = (
-            self._last_heartbeat_t is None
-            or (now - self._last_heartbeat_t) > self._heartbeat_timeout_s
-        )
-        if hb_expired:
-            if self._link_connected:
-                self._link_connected = False
-                age = (
-                    None
-                    if self._last_heartbeat_t is None
-                    else round(now - self._last_heartbeat_t, 2)
-                )
-                self._bus.publish(
-                    Topics.MAVLINK_LINK_STATE,
-                    MavlinkLinkState(
+        link_lost_event: Optional[MavlinkLinkState] = None
+
+        with self._state_lock:
+            last_hb = self._last_heartbeat_t
+            last_inp = self._last_input_t
+            hb_expired = last_hb is None or (now - last_hb) > self._heartbeat_timeout_s
+            if hb_expired:
+                if self._link_connected:
+                    self._link_connected = False
+                    age = None if last_hb is None else round(now - last_hb, 2)
+                    link_lost_event = MavlinkLinkState(
                         timestamp=now,
                         connected=False,
                         reason="heartbeat_timeout",
                         seconds_since_heartbeat=age,
-                    ),
-                )
-            reasons.append("mavlink_link_lost")
+                    )
+                reasons.append("mavlink_link_lost")
 
-        if self._last_input_t is None or (now - self._last_input_t) > self._input_timeout_s:
-            reasons.append("input_timeout")
+            if last_inp is None or (now - last_inp) > self._input_timeout_s:
+                reasons.append("input_timeout")
+
+        if link_lost_event is not None:
+            self._bus.publish(Topics.MAVLINK_LINK_STATE, link_lost_event)
 
         if reasons:
             return True, ",".join(reasons)
@@ -351,31 +367,37 @@ class MavlinkService(ThreadService):
                 self._handle_message(msg, now)
 
         active, reason = self._evaluate_failsafe(now)
+        alert: Optional[FailsafeAlert] = None
         if active:
             self._zero_motion()
-            if not self._failsafe_active or reason != self._failsafe_reason:
-                self._failsafe_active = True
-                self._failsafe_reason = reason
-                self._bus.publish(
-                    Topics.MAVLINK_FAILSAFE,
-                    FailsafeAlert(timestamp=now, active=True, reason=reason, neutral_sent=True),
-                )
-        elif self._failsafe_active:
-            self._failsafe_active = False
-            self._failsafe_reason = ""
-            self._bus.publish(
-                Topics.MAVLINK_FAILSAFE,
-                FailsafeAlert(timestamp=now, active=False, reason="recovered", neutral_sent=False),
-            )
+            with self._state_lock:
+                if not self._failsafe_active or reason != self._failsafe_reason:
+                    self._failsafe_active = True
+                    self._failsafe_reason = reason
+                    alert = FailsafeAlert(
+                        timestamp=now, active=True, reason=reason, neutral_sent=True
+                    )
+        else:
+            with self._state_lock:
+                if self._failsafe_active:
+                    self._failsafe_active = False
+                    self._failsafe_reason = ""
+                    alert = FailsafeAlert(
+                        timestamp=now, active=False, reason="recovered", neutral_sent=False
+                    )
+        if alert is not None:
+            self._bus.publish(Topics.MAVLINK_FAILSAFE, alert)
 
         period = 1.0 / self._motion_rate_hz
         if (now - self._last_motion_send_t) >= period:
             self._last_motion_send_t = now
+            with self._state_lock:
+                motion = dict(self._latest_motion)
             self.send_manual_control(
-                surge=self._latest_motion["surge"],
-                sway=self._latest_motion["sway"],
-                heave=self._latest_motion["heave"],
-                yaw=self._latest_motion["yaw"],
+                surge=motion["surge"],
+                sway=motion["sway"],
+                heave=motion["heave"],
+                yaw=motion["yaw"],
             )
 
     def run(self) -> None:
